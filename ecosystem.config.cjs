@@ -3,11 +3,11 @@
 module.exports = {
   apps: [
     {
-      name: "proposal-moments",
+      name: "theproposal",
       cwd: __dirname,
       script: "node_modules/next/dist/bin/next",
       // Only reachable through Nginx, not directly from the internet.
-      args: "start -H 127.0.0.1 -p 3000",
+      args: "start -H 127.0.0.1 -p 3005",
       instances: 1,
       autorestart: true,
       max_memory_restart: "600M",

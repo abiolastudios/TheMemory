@@ -28,11 +28,11 @@ export default function AdminPage() {
       headers: { "x-admin-password": pw },
     });
     if (res.ok) {
-      sessionStorage.setItem(PASSWORD_KEY, pw);
+      localStorage.setItem(PASSWORD_KEY, pw);
       setPassword(pw);
       setError("");
     } else {
-      sessionStorage.removeItem(PASSWORD_KEY);
+      localStorage.removeItem(PASSWORD_KEY);
       setError("Wrong password.");
     }
   }, []);
@@ -52,10 +52,10 @@ export default function AdminPage() {
   );
 
   useEffect(() => {
-    const saved = sessionStorage.getItem(PASSWORD_KEY);
+    const saved = localStorage.getItem(PASSWORD_KEY);
     if (saved) {
       fetch("/api/admin/login", { method: "POST", headers: { "x-admin-password": saved } }).then((res) =>
-        res.ok ? setPassword(saved) : sessionStorage.removeItem(PASSWORD_KEY),
+        res.ok ? setPassword(saved) : localStorage.removeItem(PASSWORD_KEY),
       );
     }
     const url = window.location.origin;

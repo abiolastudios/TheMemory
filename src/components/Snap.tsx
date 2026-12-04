@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { Camera, type RecordedVideo } from "@/components/Camera";
 import { CameraIcon } from "@/components/icons";
-import { compressImage } from "@/lib/compress";
-import { MAX_VIDEO_BYTES, MAX_VIDEO_SECONDS, VIDEO_EXTENSIONS } from "@/lib/limits";
+import { MAX_VIDEO_BYTES } from "@/lib/limits";
 import {
   addSnap,
   getQueueState,
@@ -11,20 +11,29 @@ import {
   type PendingSnap,
   type QueueState,
 } from "@/lib/snapQueue";
-import { inspectVideo } from "@/lib/videoPoster";
 
 const NAME_KEY = "guest-name";
 const NAME_ASKED_KEY = "guest-name-asked";
-const SERVER_STATE: QueueState = { pending: [], uploading: false, online: true, progress: null };
+// Guests stay "signed in" for good: the name is kept on the phone and backed up in a cookie,
+// so closing the page (or the browser clearing site storage) doesn't ask them again.
+const REMEMBER_SECONDS = 400 * 24 * 3600;
 
-const VIDEO_TYPE_BY_EXTENSION: Record<string, string> = { mov: "video/quicktime", mp4: "video/mp4", m4v: "video/x-m4v", webm: "video/webm" };
-
-/** Some phones leave a recorded video's type blank; work it out from the file name. */
-function videoTypeOf(file: File) {
-  if (VIDEO_EXTENSIONS[file.type]) return file.type;
-  if (file.type && !file.type.startsWith("video/")) return null;
-  return VIDEO_TYPE_BY_EXTENSION[file.name.split(".").pop()?.toLowerCase() ?? ""] ?? null;
+function recall(key: string) {
+  const saved = localStorage.getItem(key);
+  if (saved !== null) return saved;
+  const cookie = document.cookie.match(new RegExp(`(?:^|; )${key}=([^;]*)`));
+  if (!cookie) return null;
+  const value = decodeURIComponent(cookie[1]);
+  localStorage.setItem(key, value);
+  return value;
 }
+
+function remember(key: string, value: string) {
+  localStorage.setItem(key, value);
+  document.cookie = `${key}=${encodeURIComponent(value)}; max-age=${REMEMBER_SECONDS}; path=/; samesite=lax; secure`;
+}
+
+const SERVER_STATE: QueueState = { pending: [], uploading: false, online: true, progress: null };
 
 export function useSnapQueue() {
   return useSyncExternalStore(subscribeQueue, getQueueState, () => SERVER_STATE);
@@ -65,11 +74,11 @@ export function usePendingPreviews(pending: PendingSnap[]) {
 }
 
 /**
- * The camera. `openCamera` must be called from a tap or swipe (browsers only open the
- * camera in response to the user). The first time, it asks for the guest's name once.
+ * The camera: a live in-page camera (never the phone's gallery). The first time, it asks
+ * for the guest's name once; the browser then asks for camera and microphone access.
  */
 export function useSnap() {
-  const input = useRef<HTMLInputElement>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [askingName, setAskingName] = useState(false);
   const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
 
@@ -81,84 +90,51 @@ export function useSnap() {
 
   /** Returns true if the camera opened, false if the name prompt is shown first. */
   const openCamera = () => {
-    if (!localStorage.getItem(NAME_ASKED_KEY)) {
+    if (!recall(NAME_ASKED_KEY)) {
       setAskingName(true);
       return false;
     }
-    input.current?.click();
+    setCameraOpen(true);
     return true;
   };
 
   const say = (text: string) => setToast({ id: Date.now(), text });
 
-  const onVideo = async (file: File, type: string) => {
-    if (file.size > MAX_VIDEO_BYTES) {
+  const onVideo = async ({ blob, poster, duration, takenAt }: RecordedVideo) => {
+    if (blob.size > MAX_VIDEO_BYTES) {
       say("That video is too large. Please keep videos under 3 minutes.");
       return;
     }
-    say("Saving your video…");
-    const blob = file.type === type ? file : new Blob([file], { type });
-    const { poster, duration } = await inspectVideo(blob);
-    if (duration && duration > MAX_VIDEO_SECONDS + 1) {
-      say("Videos can be up to 3 minutes. Please record a shorter one.");
-      return;
-    }
     try {
-      // The category follows when recording started, not when it was saved.
-      const takenAt = Date.now() - Math.round((duration ?? 0) * 1000);
-      await addSnap(blob, localStorage.getItem(NAME_KEY) ?? "", { poster, duration, takenAt });
+      await addSnap(blob, recall(NAME_KEY) ?? "", { poster, duration, takenAt });
       say(navigator.onLine ? "Video saved! Sending now…" : "Video saved! It will send when you're online");
     } catch {
       say("Couldn't save that video. Please try again.");
     }
   };
 
-  const onPhoto = async (file: File) => {
-    let blob: Blob = file;
+  const onPhoto = async (blob: Blob) => {
     try {
-      blob = await compressImage(file);
+      await addSnap(blob, recall(NAME_KEY) ?? "");
+      say(navigator.onLine ? "Snapped! Sending now…" : "Snapped! Saved, will send when you're online");
     } catch {
-      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
-        setToast({ id: Date.now(), text: "Couldn't read that photo. Please try again." });
-        return;
-      }
-    }
-    try {
-      await addSnap(blob, localStorage.getItem(NAME_KEY) ?? "");
-      setToast({
-        id: Date.now(),
-        text: navigator.onLine ? "Snapped! Sending now…" : "Snapped! Saved, will send when you're online",
-      });
-    } catch {
-      setToast({ id: Date.now(), text: "Couldn't save that photo. Please try again." });
+      say("Couldn't save that photo. Please try again.");
     }
   };
 
   const element = (
     <>
-      <input
-        ref={input}
-        type="file"
-        accept="image/*,video/*"
-        capture="environment"
-        hidden
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (!file) return;
-          const videoType = videoTypeOf(file);
-          if (videoType) void onVideo(file, videoType);
-          else if (file.type.startsWith("video/")) say("That video format isn't supported. Please try again.");
-          else void onPhoto(file);
-        }}
-      />
+      {cameraOpen && (
+        <Camera onPhoto={(blob) => void onPhoto(blob)} onVideo={(video) => void onVideo(video)}
+          onFailed={say} onClose={() => setCameraOpen(false)} />
+      )}
       {askingName && (
         <NameSheet
           onDone={(name) => {
-            localStorage.setItem(NAME_ASKED_KEY, "1");
-            if (name) localStorage.setItem(NAME_KEY, name);
+            remember(NAME_ASKED_KEY, "1");
+            if (name) remember(NAME_KEY, name);
             setAskingName(false);
-            input.current?.click();
+            setCameraOpen(true);
           }}
           onCancel={() => setAskingName(false)}
         />
